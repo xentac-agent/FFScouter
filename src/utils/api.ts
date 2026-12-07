@@ -632,33 +632,48 @@ export const query_targets = async (
   });
 
   if (!resp) {
-    throw new Error("Empty response from get-targets");
+    throw new FFApiError("Empty response from get-targets");
   }
 
-  if (resp.status !== 200) {
-    let errMessage = `API request failed with HTTP ${resp.status}`;
-    try {
-      const errJson = JSON.parse(resp.responseText);
-      if (errJson?.error) {
-        errMessage = errJson.error;
-      }
-    } catch {}
-    throw new Error(errMessage);
-  }
-
+  // Every failure below is an FFApiError with the rate limits and the HTTP
+  // status, as the other calls reject, so a caller can tell a rate limit
+  // (code 21) apart from a bad key or a server fault (#70).
+  const limits = parse_limit_headers(resp.responseHeaders);
   let parsed: unknown;
   try {
     parsed = JSON.parse(resp.responseText);
   } catch {
     parsed = undefined;
   }
-  if (!is_object<{ error: unknown }>(parsed)) {
-    throw new Error(
+  const body = is_object<{ code: unknown; error: unknown }>(parsed)
+    ? parsed
+    : undefined;
+  const fail = (message: string): FFApiError =>
+    new FFApiError(message, {
+      ff_api_limits: limits,
+      ff_api_error:
+        body?.code !== undefined ? (body as unknown as FFError) : undefined,
+      ff_http_status: resp.status,
+    });
+
+  if (resp.status !== 200) {
+    throw fail(
+      body?.error
+        ? String(body.error)
+        : `API request failed with HTTP ${resp.status}`,
+    );
+  }
+  if (body === undefined) {
+    throw fail(
       `Unexpected response from get-targets. HTTP status code: ${resp.status}`,
     );
   }
-  if (parsed.error) {
-    throw new Error(String(parsed.error));
+  if (body.error || body.code !== undefined) {
+    throw fail(
+      body.error
+        ? String(body.error)
+        : `API request failed. Code: ${String(body.code)}`,
+    );
   }
   return parsed as FFTargetsResponse;
 };

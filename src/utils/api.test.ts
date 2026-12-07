@@ -723,9 +723,9 @@ test("query_targets success with parameters", async () => {
 
 test("query_targets empty response error", async () => {
   const empty: typeof gmRequest = vi.fn().mockResolvedValue(null);
-  await expect(query_targets("test-key", {}, empty)).rejects.toThrow(
-    "Empty response from get-targets",
-  );
+  const outcome = query_targets("test-key", {}, empty);
+  await expect(outcome).rejects.toBeInstanceOf(FFApiError);
+  await expect(outcome).rejects.toThrow("Empty response from get-targets");
 });
 
 test("query_targets HTTP error response", async () => {
@@ -741,9 +741,46 @@ test("query_targets HTTP error response", async () => {
     context: {},
   });
 
-  await expect(query_targets("test-key", {}, error400)).rejects.toThrow(
-    "Invalid preset",
+  const outcome = query_targets("test-key", {}, error400);
+  await expect(outcome).rejects.toBeInstanceOf(FFApiError);
+  await expect(outcome).rejects.toThrow("Invalid preset");
+  await expect(outcome).rejects.toMatchObject({
+    ff_http_status: 400,
+    ff_api_error: undefined,
+  });
+});
+
+test("query_targets rejects a rate limit with the API error and limits", async () => {
+  const limited = respond(
+    429,
+    JSON.stringify({
+      code: 21,
+      error: "Rate limited",
+      retry_after_seconds: 30,
+    }),
   );
+  const outcome = query_targets("test-key", {}, limited);
+  await expect(outcome).rejects.toBeInstanceOf(FFApiError);
+  await expect(outcome).rejects.toThrow("Rate limited");
+  await expect(outcome).rejects.toMatchObject({
+    ff_api_error: { code: 21, retry_after_seconds: 30 },
+    ff_api_limits: PARSED_RATE_LIMITS,
+    ff_http_status: 429,
+  });
+});
+
+test("query_targets rejects a 200 API error object with an FFApiError", async () => {
+  const outcome = query_targets(
+    "test-key",
+    {},
+    respond(200, JSON.stringify({ code: 2, error: "Incorrect key" })),
+  );
+  await expect(outcome).rejects.toThrow("Incorrect key");
+  await expect(outcome).rejects.toMatchObject({
+    ff_api_error: { code: 2 },
+    ff_api_limits: PARSED_RATE_LIMITS,
+    ff_http_status: 200,
+  });
 });
 
 test("query_bounty_seller_board success includes faction target and rate limits", async () => {
@@ -1217,11 +1254,16 @@ test("query_stats ignores records for IDs that were not requested", async () => 
 });
 
 test.each(["null", "<html>busy</html>", '"x"', "5"])(
-  "query_targets rejects a 200 body of %s with a plain Error",
+  "query_targets rejects a 200 body of %s with an FFApiError",
   async (body) => {
     const outcome = query_targets("test-key", {}, respond(200, body));
+    await expect(outcome).rejects.toBeInstanceOf(FFApiError);
     await expect(outcome).rejects.toThrow(
       "Unexpected response from get-targets",
     );
+    await expect(outcome).rejects.toMatchObject({
+      ff_api_limits: PARSED_RATE_LIMITS,
+      ff_http_status: 200,
+    });
   },
 );

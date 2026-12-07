@@ -28,6 +28,7 @@ import {
   query_flights,
   query_od_insurance_plans,
   query_stats,
+  query_targets,
   submit_bounty_seller_claim,
 } from "./api";
 import type { FFData, PlayerFlightsResponse, PlayerId } from "./types";
@@ -743,6 +744,146 @@ describe("status and body properties", () => {
       const outcome = await outcome_of_case(response);
       if (outcome.resolved || !(outcome.error instanceof FFApiError)) return;
       expect(outcome.error.ff_http_status).toBe(response.status);
+    },
+  );
+});
+
+// ----------------------------------------------------------------------------
+// query_targets
+// ----------------------------------------------------------------------------
+// query_targets returns the get-targets body itself, not a { result, limits }
+// wrapper, so it is not in CALLS. Its failures follow the same rules.
+
+// A get-targets body with one target, as the endpoint sends it.
+const TARGETS_BODY = {
+  parameters: {
+    key: "key",
+    preset: null,
+    minlevel: null,
+    maxlevel: null,
+    inactiveonly: 0,
+    minff: null,
+    maxff: null,
+    limit: 50,
+    factionless: 0,
+    generated_at: 1_700_000_000,
+  },
+  targets: [
+    {
+      player_id: 1,
+      name: "Target",
+      level: 20,
+      fair_fight: 2.5,
+      bss_public: 40,
+      bss_public_timestamp: 1_700_000_000,
+      bs_estimate: 1_000_000,
+      bs_estimate_human: "1m",
+      last_action: 1_700_000_000,
+      source: "bss",
+    },
+  ],
+};
+
+// A get-targets body: any text, any JSON value, an API error object, an
+// object with an error text only, or the valid body.
+const targets_body_arb = fc.oneof(
+  fc.string(),
+  fc.jsonValue().map((value) => JSON.stringify(value)),
+  fc
+    .record({ code: fc.integer(), error: fc.string() })
+    .map((value) => JSON.stringify(value)),
+  fc.record({ error: fc.string() }).map((value) => JSON.stringify(value)),
+  fc.constant(JSON.stringify(TARGETS_BODY)),
+);
+
+type TargetsCase = { status: number; body: string; headers: unknown };
+
+const targets_case_arb: fc.Arbitrary<TargetsCase> = fc.record({
+  status: call_status_arb,
+  body: targets_body_arb,
+  headers: headers_choice_arb,
+});
+
+async function targets_outcome({
+  status,
+  body,
+  headers,
+}: TargetsCase): Promise<
+  { resolved: true } | { resolved: false; error: unknown }
+> {
+  const { requester } = recording_requester(status, body, headers);
+  try {
+    await query_targets("key", {}, requester);
+    return { resolved: true };
+  } catch (error) {
+    return { resolved: false, error };
+  }
+}
+
+// An API error object: a JSON object with a code field, as FFError has.
+function api_error_of(body: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (is_record(parsed) && parsed["code"] !== undefined) return parsed;
+  } catch {}
+  return undefined;
+}
+
+describe("query_targets properties", () => {
+  // Rule: query_targets rejects only with an FFApiError. Source: #70, and
+  // FFApiError, which carries the API error, the HTTP status, and the
+  // rate-limit data that callers branch on.
+  test.prop([targets_case_arb], {
+    examples: [
+      [{ status: 200, body: "null", headers: "" }],
+      [{ status: 500, body: "<html>busy</html>", headers: "" }],
+    ],
+  })("query_targets rejects only with an FFApiError", async (response) => {
+    const outcome = await targets_outcome(response);
+    if (!outcome.resolved) expect(outcome.error).toBeInstanceOf(FFApiError);
+  });
+
+  // Rule: an FFApiError from query_targets carries the response's HTTP
+  // status, its rate limits, and its API error object when the body is
+  // one. Source: #70 and FFApiError. Precondition: query_targets rejects.
+  test.prop([targets_case_arb, limits_arb], {
+    examples: [
+      [
+        { status: 429, body: '{"code":21,"error":"slow down"}', headers: "" },
+        { reset: 1_768_192_440, limit: 120, remaining: 0 },
+      ],
+    ],
+  })(
+    "a query_targets FFApiError carries the status, limits, and API error",
+    async (response, limits) => {
+      const outcome = await targets_outcome({
+        ...response,
+        headers: headers_of(limits, LOWERCASE_STYLE),
+      });
+      if (outcome.resolved) return;
+      const error = outcome.error as FFApiError;
+      expect(error.ff_http_status).toBe(response.status);
+      expect(error.ff_api_limits).toEqual(limits_of(limits));
+      expect(error.ff_api_error).toEqual(api_error_of(response.body));
+    },
+  );
+
+  // Rule: query_targets resolves exactly for a 200 response whose body is
+  // a JSON object with no error and no code. Source: query_targets.
+  test.prop([targets_case_arb])(
+    "query_targets resolves exactly for a 200 object body with no error",
+    async (response) => {
+      const outcome = await targets_outcome(response);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(response.body);
+      } catch {}
+      const ok =
+        response.status === 200 &&
+        is_record(parsed) &&
+        !parsed["error"] &&
+        parsed["code"] === undefined;
+      expect(outcome.resolved).toBe(ok);
     },
   );
 });
