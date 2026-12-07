@@ -208,6 +208,34 @@ describe.each(["modal", "section"] as const)("%s", (variant) => {
     expect(screen.getByText("Squirtle")).toBeTruthy();
   });
 
+  test("the bounty filter hides targets paying less, and survives a remount", async () => {
+    const expand_kanto = () =>
+      screen.queryByRole("button", {
+        name: /Expand faction bounty on Kanto Starters/,
+      });
+    const bounty_box = () =>
+      screen.getByRole("textbox", {
+        name: "Only show bounties paying at least",
+      }) as HTMLInputElement;
+    const first = render(<Shell variant={variant} />);
+    await screen.findByText("Arcanine");
+    expect(expand_kanto()).toBeTruthy();
+
+    // Arcanine pays $700k a hit, the Kanto Starters faction bounty $300k.
+    fireEvent.change(bounty_box(), { target: { value: "500k" } });
+    expect(screen.getByText("Arcanine")).toBeTruthy();
+    expect(expand_kanto()).toBeNull();
+    first.unmount();
+
+    render(<Shell variant={variant} />);
+    await screen.findByText("Arcanine");
+    expect(bounty_box().value).toBe("500k");
+    expect(expand_kanto()).toBeNull();
+
+    fireEvent.change(bounty_box(), { target: { value: "" } });
+    expect(expand_kanto()).toBeTruthy();
+  });
+
   test("view state (filters, expansion) survives a remount", async () => {
     const first = render(<Shell variant={variant} />);
     await screen.findByText("Arcanine");

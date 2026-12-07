@@ -157,7 +157,12 @@ test("stats filter hides rows at/above the limit but never unknown estimates", (
       player({ target_player_id: 3, estimate: 999999 }),
     ],
     EMPTY_FF,
-    { stats_less_than: 1000000, ff_less_than: null, hide_unavailable: false },
+    {
+      stats_less_than: 1000000,
+      ff_less_than: null,
+      price_at_least: null,
+      hide_unavailable: false,
+    },
     NOW,
   );
   expect(rows.map((r) => (r.kind === "player" ? r.player_id : null))).toEqual([
@@ -177,7 +182,12 @@ test("ff filter hides rows with known FF at/above the limit, unknown stays", () 
       player({ target_player_id: 3 }),
     ],
     ff,
-    { stats_less_than: null, ff_less_than: 3, hide_unavailable: false },
+    {
+      stats_less_than: null,
+      ff_less_than: 3,
+      price_at_least: null,
+      hide_unavailable: false,
+    },
     NOW,
   );
   // 1 has FF 4.5 (hidden); 2 is no_data (kept); 3 has no lookup yet (kept).
@@ -193,6 +203,7 @@ test("faction members filter individually; card survives while any member passes
     {
       stats_less_than: 500000000,
       ff_less_than: null,
+      price_at_least: null,
       hide_unavailable: false,
     },
     NOW,
@@ -218,10 +229,49 @@ test("a faction card disappears only when every member is filtered out", () => {
       }),
     ],
     EMPTY_FF,
-    { stats_less_than: 500000000, ff_less_than: null, hide_unavailable: false },
+    {
+      stats_less_than: 500000000,
+      ff_less_than: null,
+      price_at_least: null,
+      hide_unavailable: false,
+    },
     NOW,
   );
   expect(rows).toHaveLength(0);
+});
+
+test("bounty filter hides targets whose top price is below the limit", () => {
+  const rows = build_board_view(
+    [
+      player({ target_player_id: 1, max_price_per_hit: 500_000 }),
+      player({ target_player_id: 2, max_price_per_hit: 1_000_000 }),
+      player({ target_player_id: 3, max_price_per_hit: 2_000_000 }),
+    ],
+    EMPTY_FF,
+    { ...NO_FILTERS, price_at_least: 1_000_000 },
+    NOW,
+  );
+  // The limit itself passes: "at least".
+  expect(rows.map((r) => (r.kind === "player" ? r.player_id : null))).toEqual([
+    3, 2,
+  ]);
+});
+
+test("bounty filter hides a whole faction card below the limit, members and all", () => {
+  const cheap = build_board_view(
+    [faction({ max_price_per_hit: 100_000 })],
+    EMPTY_FF,
+    { ...NO_FILTERS, price_at_least: 200_000 },
+    NOW,
+  );
+  expect(cheap).toHaveLength(0);
+  const enough = build_board_view(
+    [faction({ max_price_per_hit: 200_000 })],
+    EMPTY_FF,
+    { ...NO_FILTERS, price_at_least: 200_000 },
+    NOW,
+  );
+  expect(enough).toHaveLength(1);
 });
 
 test("rows carry the claim target hint: player id for players, faction id for members", () => {

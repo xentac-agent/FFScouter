@@ -19,6 +19,11 @@ export type BountyFilterValues = {
   // estimate or FF never hides a row (unknown ≠ stronger).
   stats_less_than: number | null;
   ff_less_than: number | null;
+  // Parsed lower limit on the bounty's top price per hit; null = not set.
+  // Applies to the whole target: a player row, or a faction card with all
+  // its members, since members share the faction bounty's tiers. The price
+  // is always known, so this filter has no "unknown" case.
+  price_at_least: number | null;
   // Hides rows whose Board Target Status says they can't be hit right now;
   // an unknown status never hides a row (unknown ≠ unavailable).
   hide_unavailable: boolean;
@@ -27,6 +32,7 @@ export type BountyFilterValues = {
 export const NO_FILTERS: BountyFilterValues = {
   stats_less_than: null,
   ff_less_than: null,
+  price_at_least: null,
   hide_unavailable: false,
 };
 
@@ -243,6 +249,12 @@ export function build_board_view(
   const rows: BoardRowModel[] = [];
   for (const target of targets) {
     if (!is_shown_target(target)) {
+      continue;
+    }
+    if (
+      filters.price_at_least !== null &&
+      target.max_price_per_hit < filters.price_at_least
+    ) {
       continue;
     }
     if (target.target_faction_id != null) {

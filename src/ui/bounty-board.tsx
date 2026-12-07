@@ -60,6 +60,7 @@ type BountyBoardViewState = {
   // Raw input text, parsed at filter time ("2.5b" for stats).
   stats_less_than: string;
   ff_less_than: string;
+  price_at_least: string;
   hide_unavailable: boolean;
   expanded_tiers: string[];
   expanded_factions: number[];
@@ -69,6 +70,7 @@ type BountyBoardViewState = {
 const DEFAULT_VIEW_STATE: BountyBoardViewState = {
   stats_less_than: "",
   ff_less_than: "",
+  price_at_least: "",
   hide_unavailable: false,
   expanded_tiers: [],
   expanded_factions: [],
@@ -344,9 +346,15 @@ function BountyBoardBody({
     () => ({
       stats_less_than: parse_suffix_number(view.stats_less_than),
       ff_less_than: parse_ff_limit(view.ff_less_than),
+      price_at_least: parse_suffix_number(view.price_at_least),
       hide_unavailable: view.hide_unavailable,
     }),
-    [view.stats_less_than, view.ff_less_than, view.hide_unavailable],
+    [
+      view.stats_less_than,
+      view.ff_less_than,
+      view.price_at_least,
+      view.hide_unavailable,
+    ],
   );
   const now = useTornNow();
   const rows = useMemo(
@@ -421,7 +429,7 @@ function BountyBoardBody({
     <div>
       <div className={cls.filters}>
         <label className={cls.filter}>
-          Stats less than
+          Stats &lt;
           <input
             type="text"
             inputMode="decimal"
@@ -432,7 +440,7 @@ function BountyBoardBody({
           />
         </label>
         <label className={cls.filter}>
-          FF less than
+          FF &lt;
           <input
             type="text"
             inputMode="decimal"
@@ -440,6 +448,17 @@ function BountyBoardBody({
             aria-label="Only show targets with FF less than"
             value={view.ff_less_than}
             onChange={(e) => updateView({ ff_less_than: e.target.value })}
+          />
+        </label>
+        <label className={cls.filter}>
+          Bounty ≥
+          <input
+            type="text"
+            inputMode="decimal"
+            placeholder="e.g. 1m"
+            aria-label="Only show bounties paying at least"
+            value={view.price_at_least}
+            onChange={(e) => updateView({ price_at_least: e.target.value })}
           />
         </label>
         <label className={cls.filter}>

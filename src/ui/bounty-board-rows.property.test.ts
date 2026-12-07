@@ -107,6 +107,12 @@ const ff_limit_arb = fc.option(
   ),
 );
 
+// A lower limit on the top price, in the same $100k steps as the prices, so
+// that a top price often equals the limit.
+const price_limit_arb = fc.option(
+  fc.integer({ min: 0, max: 21 }).map((n) => n * 100_000),
+);
+
 // A tier ladder of 1 to 4 tiers in any order. Prices are whole dollars, in
 // steps of $100k so that two targets can tie on top price.
 const tiers_arb: fc.Arbitrary<BountyTier[]> = fc.array(
@@ -267,11 +273,12 @@ const ff_lookup_arb: fc.Arbitrary<ReadonlyMap<PlayerId, FFData>> = fc
   })
   .map((list) => new Map(list.map((d) => [d.player_id, d])));
 
-// The three quick filters as the modal parses them: each limit is null (not
+// The four quick filters as the modal parses them: each limit is null (not
 // set) or a number.
 const filters_arb: fc.Arbitrary<BountyFilterValues> = fc.record({
   stats_less_than: STATS_LIMIT_ARB,
   ff_less_than: ff_limit_arb,
+  price_at_least: price_limit_arb,
   hide_unavailable: fc.boolean(),
 });
 
@@ -281,9 +288,17 @@ function tighter(a: number | null, b: number | null): number | null {
   return Math.min(a, b);
 }
 
+// tighter for a lower limit: the higher limit is the stricter one.
+function tighter_floor(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.max(a, b);
+}
+
 // A pair of filters where the second is as strict as the first or stricter:
-// each limit is the same or lower, a limit that was not set can be set, and
-// "Hide unavailable" can turn on.
+// each "less than" limit is the same or lower, the price floor is the same
+// or higher, a limit that was not set can be set, and "Hide unavailable"
+// can turn on.
 const filter_pair_arb = fc
   .record({ loose: filters_arb, extra: filters_arb })
   .map(({ loose, extra }) => ({
@@ -291,6 +306,7 @@ const filter_pair_arb = fc
     strict: {
       stats_less_than: tighter(loose.stats_less_than, extra.stats_less_than),
       ff_less_than: tighter(loose.ff_less_than, extra.ff_less_than),
+      price_at_least: tighter_floor(loose.price_at_least, extra.price_at_least),
       hide_unavailable: loose.hide_unavailable || extra.hide_unavailable,
     },
   }));
@@ -440,9 +456,11 @@ test.prop([targets_arb, ff_lookup_arb, now_arb])(
   },
 );
 
-// Rule: a stricter filter shows a subset of the rows. Each filter hides a
-// row only for a known value at or above its limit, so a lower limit, a new
-// limit, or turning on "Hide unavailable" can only hide more. This holds for
+// Rule: a stricter filter shows a subset of the rows. Each "less than"
+// filter hides a row only for a known value at or above its limit, and the
+// price filter hides a target only for a top price below its floor, so a
+// lower "less than" limit, a higher floor, a new limit, or turning on "Hide
+// unavailable" can only hide more. This holds for
 // the faction cards and for the members inside each card. Source: the
 // BountyFilterValues comments.
 test.prop([targets_arb, ff_lookup_arb, filter_pair_arb, now_arb])(
@@ -463,20 +481,25 @@ test.prop([targets_arb, ff_lookup_arb, filter_pair_arb, now_arb])(
 // not stronger, unknown is not unavailable). Each filter hides a row only
 // when its value is known and at or above the limit ("less than"), and "Hide
 // unavailable" hides only a status that says the target cannot be hit now.
-// The rule applies to the viewer's own dimmed rows like any other row.
+// The price filter hides every row of a target whose top price per hit is
+// below its floor; that price is always known. The rule applies to the
+// viewer's own dimmed rows like any other row.
 // Source: the BountyFilterValues comments and Board Target Status in
 // CONTEXT.md. The status view is the module's own resolve_board_status: the
 // label and the filter read it so that they never disagree. Its rules have
 // their own property below. Precondition: faction cards are checked through
 // their members, and the card rule has its own property.
 test.prop([board_arb])(
-  "a row is hidden only by a known value at or above a limit, or a known unavailable status",
+  "a row is hidden only by a known value at or above a limit, a top price below the floor, or a known unavailable status",
   ({ targets, ff_lookup, filters, now }) => {
     const present = present_players(
       build_board_view(targets, ff_lookup, filters, now),
     );
     const shown_targets = targets.filter(shown);
     for (const target of shown_targets) {
+      const hidden_by_price =
+        filters.price_at_least !== null &&
+        target.max_price_per_hit < filters.price_at_least;
       for (const h of hittables(target)) {
         const ff = known_ff(ff_lookup, h.player_id);
         const hidden_by_stats =
@@ -491,13 +514,23 @@ test.prop([board_arb])(
           filters.hide_unavailable &&
           !status_unknown(h.status) &&
           !is_status_available(resolve_board_status(h.status, now));
-        const want = !(hidden_by_stats || hidden_by_ff || hidden_by_status);
+        const want = !(
+          hidden_by_price ||
+          hidden_by_stats ||
+          hidden_by_ff ||
+          hidden_by_status
+        );
         expect({ where: h.where, shown: present.has(h.where) }).toEqual({
           where: h.where,
           shown: want,
         });
         // Unknown values never hide, whatever the filters.
-        if (!estimate_known(h) && ff === null && status_unknown(h.status)) {
+        if (
+          !hidden_by_price &&
+          !estimate_known(h) &&
+          ff === null &&
+          status_unknown(h.status)
+        ) {
           expect(present.has(h.where)).toBe(true);
         }
       }
@@ -505,11 +538,13 @@ test.prop([board_arb])(
   },
 );
 
-// Rule: a faction card whose every member is filtered out is itself
-// filtered out, and a memberless card (for example a truncated payload)
-// stays visible under any filters. Source: the comment in build_board_view.
+// Rule: a faction card whose top price is below the price floor is hidden.
+// Otherwise, a card whose every member is filtered out is itself filtered
+// out, and a memberless card (for example a truncated payload) stays visible
+// under any other filters. Source: the comments in build_board_view and on
+// BountyFilterValues.price_at_least.
 test.prop([board_arb])(
-  "a faction card is hidden only when it had members and every member is hidden",
+  "a faction card is hidden only below the price floor, or when it had members and every member is hidden",
   ({ targets, ff_lookup, filters, now }) => {
     const rows = build_board_view(targets, ff_lookup, filters, now);
     const shown_targets = targets.filter(shown);
@@ -520,7 +555,12 @@ test.prop([board_arb])(
           r.kind === "faction" && r.faction_id === target.target_faction_id,
       );
       const had_members = (target.members ?? []).length > 0;
-      if (!had_members) {
+      if (
+        filters.price_at_least !== null &&
+        target.max_price_per_hit < filters.price_at_least
+      ) {
+        expect(card).toBeUndefined();
+      } else if (!had_members) {
         expect(card).toBeDefined();
       } else if (card?.kind === "faction") {
         expect(card.members.length).toBeGreaterThan(0);
