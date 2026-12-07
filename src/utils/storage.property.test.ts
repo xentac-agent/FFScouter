@@ -5,7 +5,6 @@
 // so no property depends on the exact time (the clock seam is #62).
 import { fc, test } from "@fast-check/vitest";
 import { beforeEach, describe, expect, vi } from "vitest";
-import { prop_with_known_bugs } from "../tests/known-bugs";
 import { Storage, Time } from "./storage";
 
 const PREFIX = "storage-property.";
@@ -37,6 +36,9 @@ function through_json(value: unknown): unknown {
   const stored_text = JSON.stringify(value);
   return JSON.parse(stored_text);
 }
+
+// Any JSON value except a top-level null, which Storage treats as no value.
+const non_null_json_arb = fc.jsonValue().filter((v) => v !== null);
 
 // An expiry that Storage.set takes: 1 or more hours from now, so it never
 // passes while a test runs. Seconds and Minutes are left out for that reason.
@@ -163,23 +165,29 @@ describe("Storage properties", () => {
 
   // Rule: after set, has is true while the expiry has not passed. Source:
   // the JSDoc of Storage.has ("True if the key exists and is not expired").
-  // Known bug #94: a stored null makes has false.
-  prop_with_known_bugs<[string, fc.JsonValue, Expiry | undefined]>(
-    [key_arb, fc.jsonValue(), expiry_arb],
-    [
-      {
-        issue: "https://github.com/xentac/FFScouter/issues/94",
-        example: ["", null, undefined],
-        // Owns a stored value of null.
-        applies: (_key, value) => value === null,
-      },
-    ],
-  )(
+  // A null value is "no value" (see the next property), so it is left out.
+  test.prop([key_arb, non_null_json_arb, expiry_arb])(
     "has is true after set while the expiry has not passed",
     (key, value, expiry) => {
       const store = new Storage(PREFIX);
       store.set(key, value, expiry);
       expect(store.has(key)).toBe(true);
+    },
+  );
+
+  // Rule: null means "no value", as Storage.get returns null for a key that is
+  // missing, expired, or corrupt. Setting null removes the key, so has is
+  // false and nothing is left in localStorage. Source: #94, the JSDoc of
+  // Storage.set.
+  test.prop([key_arb, fc.jsonValue(), expiry_arb, expiry_arb])(
+    "setting null removes the key",
+    (key, value, first_expiry, null_expiry) => {
+      const store = new Storage(PREFIX);
+      store.set(key, value, first_expiry);
+      store.set(key, null, null_expiry);
+      expect(store.has(key)).toBe(false);
+      expect(store.get(key)).toBeNull();
+      expect(localStorage.getItem(PREFIX + key)).toBeNull();
     },
   );
 });
@@ -204,7 +212,12 @@ class SetCmd implements fc.Command<Model, Real> {
   check = () => true;
   run(m: Model, r: Real): void {
     r.stores[this.store]?.set(this.key, this.value, this.expiry);
-    m.stores[this.store]?.set(this.key, through_json(this.value));
+    // Null is no value: set removes the key.
+    if (this.value === null) {
+      m.stores[this.store]?.delete(this.key);
+    } else {
+      m.stores[this.store]?.set(this.key, through_json(this.value));
+    }
   }
   toString = () =>
     `set(${this.store}, ${JSON.stringify(this.key)}, ${JSON.stringify(this.value)})`;
@@ -286,8 +299,8 @@ const model_key_arb = fc.oneof(
   fc.string({ maxLength: 3 }),
 );
 
-// Any JSON value except a top-level null, which #94 owns for has.
-const model_value_arb = fc.jsonValue().filter((v) => v !== null);
+// Any JSON value, including a top-level null: set(null) removes the key.
+const model_value_arb = fc.jsonValue();
 
 // A key of another script: it starts with none of the prefixes.
 const foreign_key_arb = fc

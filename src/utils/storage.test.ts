@@ -74,10 +74,13 @@ test("Storage reads an item with no value field as null (#93)", () => {
   expect(store.get("empty")).toBeNull();
 });
 
-test("Storage reads back a stored null as null", () => {
+test("Storage treats a stored null as no value (#94)", () => {
   const store = new Storage("test-prefix.");
+  store.set("nullval", "something");
   store.set("nullval", null);
   expect(store.get("nullval")).toBeNull();
+  expect(store.has("nullval")).toBe(false);
+  expect(localStorage.getItem("test-prefix.nullval")).toBeNull();
 });
 
 test("Storage supports expiration", () => {

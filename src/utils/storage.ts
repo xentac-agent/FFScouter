@@ -27,9 +27,12 @@ export class Storage {
   }
 
   /**
-   * Stores a value in localStorage with optional expiration
+   * Stores a value in localStorage with optional expiration.
+   * Null means "no value" everywhere in this class: `get` returns null for a
+   * key that is missing, expired, or corrupt, so storing null removes the key
+   * (the same as `remove`) instead of writing an item that `has` would deny.
    * @param key - The storage key
-   * @param value - The value to store
+   * @param value - The value to store. Null or undefined removes the key.
    * @param expireConfig - Optional configuration for value expiration
    * @param expireConfig.amount - Number of time units until expiration
    * @param expireConfig.unit - Time unit to use for expiration
@@ -42,6 +45,11 @@ export class Storage {
       unit: Time;
     },
   ): void {
+    if (value === null || value === undefined) {
+      this.remove(key);
+      return;
+    }
+
     try {
       const item = {
         value,
@@ -123,7 +131,8 @@ export class Storage {
   }
 
   /**
-   * Checks if a key exists in localStorage and is not expired
+   * Checks if a key exists in localStorage and is not expired.
+   * Null means "no value", so a key without a value is never "has".
    * @param key - The storage key to check
    * @returns True if the key exists and is not expired, false otherwise
    */
